@@ -1,6 +1,7 @@
 -- valkyrie_business_cards.lua
 local mod = get_mod("valkyrie")
 local Portraits = Mods.file.dofile("valkyrie/scripts/mods/valkyrie/valkyrie_portraits")
+local CharacterSheet = require("scripts/utilities/character_sheet")
 local BUSINESS_CARD_WIDTH = 540
 local BUSINESS_CARD_HEIGHT = 166
 local BUSINESS_CARD_PADDING = 10
@@ -66,6 +67,14 @@ local ArchetypeTalents = ctx.ArchetypeTalents
 local ProfileUtils = ctx.ProfileUtils
 local business_card_portraits = {}
 local temp_business_card_slots = {}
+local function destroy_portrait_widget(portrait)
+local renderer = portrait.renderer
+if portrait.widget and renderer and renderer.gui then
+mod._valkyrie_ui_widget.destroy(renderer, portrait.widget)
+end
+portrait.widget = nil
+portrait.renderer = nil
+end
 function M.clear_state(view)
 if view then
 view._valkyrie_business_card_slot_order = nil
@@ -82,6 +91,8 @@ end
 end
 end
 for _, portrait in pairs(business_card_portraits) do
+-- The texture pass owns a material which can still reference the atlas.
+destroy_portrait_widget(portrait)
 local load_id = portrait and portrait.icon_load_id
 if load_id and Portraits and Portraits.unload_profile_portrait then
 Portraits.unload_profile_portrait(load_id)
@@ -139,7 +150,8 @@ end
 local archetype = profile and profile.archetype
 local archetype_name = archetype and archetype.name
 local talents = ArchetypeTalents and archetype_name and ArchetypeTalents[archetype_name]
-local talent_definition = talents and talents[talent_name]
+local archetype_talents = archetype and archetype.talents
+local talent_definition = archetype_talents and archetype_talents[talent_name] or talents and talents[talent_name]
 if talent_definition then
 return M.safe_localize(talent_definition.display_name or talent_definition.name or talent_name, talent_name)
 end
@@ -147,8 +159,9 @@ return M.safe_localize(talent_name, talent_name)
 end
 function M.selected_talent_name_by_node_type(profile, node_type)
 local selected_nodes = profile and profile.selected_nodes
+local selected_talents = profile and profile.talents
 local archetype = profile and profile.archetype
-if not selected_nodes or not archetype then
+if not archetype or not (selected_nodes or selected_talents) then
 return "None"
 end
 local layout_keys = {
@@ -163,15 +176,47 @@ local nodes = ok and layout and layout.nodes
 if nodes then
 for node_index = 1, #nodes do
 local node = nodes[node_index]
-local tier = node and node.widget_name and selected_nodes[node.widget_name]
-if node and node.type == node_type and tier and tier > 0 then
+if node and node.widget_name and node.type == node_type then
+local selection = selected_nodes and selected_nodes[node.widget_name]
+local tier = selection
+if type(selection) == "table" then
+tier = selection.tier
+end
+if tier == nil then
+local talent = selected_talents and selected_talents[node.talent]
+if type(talent) == "table" and talent.node_name == node.widget_name then
+tier = talent.tier
+end
+end
+if type(tier) == "number" and tier > 0 then
 return M.talent_card_name(profile, node.talent)
 end
 end
 end
 end
 end
+end
 return "None"
+end
+local function resolve_class_loadout(profile)
+if type(profile.talents) ~= "table" then
+return nil
+end
+local destination = { ability = {}, aura = {}, blitz = {}, pocketable = {} }
+local resolver_profile = profile
+if not profile.runtime_talents then
+resolver_profile = setmetatable({ runtime_talents = {} }, { __index = profile })
+end
+local ok = pcall(CharacterSheet.class_loadout, resolver_profile, destination, false, profile.talents, true)
+return ok and destination or nil
+end
+local function loadout_talent_name(profile, loadout, slot, node_type)
+local entry = loadout and loadout[slot]
+local talent = entry and entry.talent
+if talent and (talent.display_name or talent.name) then
+return M.safe_localize(talent.display_name or talent.name)
+end
+return M.selected_talent_name_by_node_type(profile, node_type)
 end
 function M.capital_initial_words(text)
 if not text or text == "" then
@@ -231,9 +276,7 @@ end
 end, function()
 portrait.loaded = false
 portrait.texture_icon = nil
-if portrait.widget then
-portrait.widget.dirty = true
-end
+destroy_portrait_widget(portrait)
 end)
 if load_id then
 portrait.icon_load_id = load_id
@@ -252,6 +295,7 @@ if slot._valkyrie_business_card and slot._valkyrie_business_card_player_id == pl
 return slot._valkyrie_business_card
 end
 local loadout = profile.loadout or {}
+local class_loadout = resolve_class_loadout(profile)
 local class_icon = M.profile_class_icon(profile)
 local class_text = M.profile_class_name(profile)
 local name = profile.name
@@ -262,9 +306,9 @@ end
 local card = {
 M.clean_card_text(name, "Unknown"),
 M.clean_card_text(class_text, "Unknown"),
-M.selected_talent_name_by_node_type(profile, "ability"),
-M.selected_talent_name_by_node_type(profile, "aura"),
-M.selected_talent_name_by_node_type(profile, "tactical"),
+loadout_talent_name(profile, class_loadout, "ability", "ability"),
+loadout_talent_name(profile, class_loadout, "aura", "aura"),
+loadout_talent_name(profile, class_loadout, "blitz", "tactical"),
 M.selected_talent_name_by_node_type(profile, "keystone"),
 M.item_card_name(loadout.slot_primary),
 M.item_card_name(loadout.slot_secondary),
@@ -632,6 +676,7 @@ material_values.use_placeholder_texture = 1
 material_values.use_render_target = 0
 material_values.texture_icon = nil
 end
+portrait.renderer = ui_renderer
 pcall(ui_widget.draw, widget, ui_renderer)
 end
 function M.draw_business_card(ui_renderer, card, x, y)
